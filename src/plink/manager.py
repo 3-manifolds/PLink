@@ -38,6 +38,7 @@ class LinkManager:
         self.initialize()
 
     def initialize(self, canvas=None):
+        self.boundary = None
         self.Arrows = []
         self.Vertices = []
         self.Crossings = []
@@ -141,6 +142,9 @@ class LinkManager:
                 return min([self.Vertices.index(v)
                             for v in [arrow.start, arrow.end] if v])
             return min( [len(self.Vertices)] +  [oldest(a) for a in component])
+        if self.boundary is not None and not distinguish_closed:
+            # Open and closed components may be interleaved in a tangle.
+            return sorted(closed + nonclosed, key=oldest_vertex)
         closed.sort(key=lambda x : (x[0].component, oldest_vertex(x)))
         nonclosed.sort(key=oldest_vertex)
         return (closed, nonclosed) if distinguish_closed else closed + nonclosed
@@ -195,6 +199,10 @@ class LinkManager:
             result.append((polylines, color))
         return result
 
+    def draw_boundary(self, left, top, right, bottom):
+        """Record the heights of the two sides of the tangle."""
+        self.boundary = (top, bottom)
+
     def crossing_components(self):
         """
         Returns a list of lists of ECrossings, one per component,
@@ -204,8 +212,10 @@ class LinkManager:
         for vertex in self.Vertices:
             if vertex.is_endpoint():
                 raise ValueError('All components must be closed.')
+        return self._crossing_components(self.arrow_components())
+
+    def _crossing_components(self, arrow_components):
         result = []
-        arrow_components = self.arrow_components()
         for component in arrow_components:
             crosses=[]
             for arrow in component:
@@ -359,24 +369,56 @@ class LinkManager:
     def PD_code(self):
         """
         Return the PD (Planar Diagram) code for the link projection,
-        as a list of 4-tuples.
+        as a list of 4-tuples.  For a tangle return the boundary counts,
+        the list of 4-tuples and the labels of the boundary arcs, from
+        left to right along the bottom and then the top.
+
+        >>> M = LinkManager()
+        >>> M.unpickle([(0,10), (10,0), (10,10), (0,0)], [(0,1), (2,3)],
+        ...            [(0,1,False,None)])
+        >>> M.draw_boundary(-5, 0, 15, 10)
+        >>> M.PD_code()
+        ((2, 2), [(0, 2, 1, 3)], [0, 2, 3, 1])
+        >>> M.Gauss_code()
+        [(-1,), (1,)]
+        >>> M.Crossings[0].reverse()
+        >>> M.PD_code()
+        ((2, 2), [(2, 1, 3, 0)], [0, 2, 3, 1])
+        >>> M.Gauss_code()
+        [(1,), (-1,)]
         """
-        # We view an ecrossing as corresponding to the outgoing arc
-        # of the diagram at the ecrossing.crossing.
-        try:
-            components = self.crossing_components()
-        except ValueError:
-            return None
-        ecrossings = [ ec for component in components
-                       for ec in component ]
-        counter = dict( (ec, k+1) for k, ec in enumerate(ecrossings) )
+        if self.boundary is None:
+            try:
+                components = self.crossing_components()
+            except ValueError:
+                return None
+        else:
+            arrows = self.arrow_components()
+            components = self._crossing_components(arrows)
+            bottom, top = [], []
+            middle = sum(self.boundary)/2
+
+        # Link labels start at 1, tangle labels at 0.  Each crossing
+        # encounter labels the outgoing arc.  An open component also
+        # needs a label for the incoming arc at its first crossing.
+        label = 1 if self.boundary is None else 0
         over_dict, under_dict = {}, {}
-        for component in components:
-            for n, ec in enumerate(component):
-                incoming = counter[component[n-1]]
-                outgoing = counter[component[n]]
+        for k, component in enumerate(components):
+            # On a closed component the last arc is also the first incoming arc.
+            incoming = label + len(component) - 1
+            if self.boundary is not None:
+                start, end = arrows[k][0].start, arrows[k][-1].end
+                if start is not end:
+                    incoming = label
+                    for vertex, arc in [(start, label), (end, label + len(component))]:
+                        row = bottom if vertex.y > middle else top
+                        row.append((vertex.x, arc))
+                    label += 1
+            for ec in component:
                 D = over_dict if ec.goes_over() else under_dict
-                D[ec.crossing] = (incoming, outgoing)
+                D[ec.crossing] = (incoming, label)
+                incoming = label
+                label += 1
         PD = []
         for crossing in self.Crossings:
             under, over = under_dict[crossing], over_dict[crossing]
@@ -384,6 +426,9 @@ class LinkManager:
                 PD.append( (under[0], over[1], under[1], over[0]) )
             else:
                 PD.append( (under[0], over[0], under[1], over[1]) )
+        if self.boundary is not None:
+            entries = [arc for x, arc in sorted(bottom) + sorted(top)]
+            return (len(bottom), len(top)), PD, entries
         return PD
 
     def DT_code(self, alpha=False, signed=True, return_sizes=False):
@@ -449,10 +494,17 @@ class LinkManager:
     def Gauss_code(self):
         """
         Return a Gauss code for the link.  The Gauss code is computed
-        from a DT code, so the Gauss code will use the same indexing
-        of crossings as is used for the DT code.  Requires that all
-        components be closed.
+        from a DT code, so it uses the same indexing of crossings.
+        For a tangle use the crossing order of the PD code, starting
+        at 1, with positive signs for overcrossings.
         """
+        if self.boundary is not None:
+            numbers = dict((c, k+1) for k, c in enumerate(self.Crossings))
+            gauss = []
+            for component in self._crossing_components(self.arrow_components()):
+                gauss.append(tuple(numbers[ec.crossing] if ec.goes_over()
+                                   else -numbers[ec.crossing] for ec in component))
+            return gauss
         dt, sizes = self.DT_code(signed=False, return_sizes=True)
         if dt is None:
             return None
@@ -534,11 +586,11 @@ class LinkManager:
 
     def PD_info(self):
         """
-        Displays a PD code as a list of 4-tuples.
+        Displays the PD code, including boundary data for tangles.
         """
         code = self.PD_code()
         if code:
-            self.write_text(('PD: %s'%code).replace(', ',','))
+            self.write_text(('PD: %s' % (code,)).replace(', ',','))
 
     def BB_info(self):
         """
