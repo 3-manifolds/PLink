@@ -356,6 +356,7 @@ class PLinkBase(LinkViewer):
             ulx, uly, lrx, lry = self.canvas.bbox('transformable')
         except TypeError:
             return
+        self.canvas.scale('tangle_boundary', ulx, uly, xfactor, yfactor)
         for vertex in self.Vertices:
             vertex.x = ulx + xfactor*(vertex.x - ulx)
             vertex.y = uly + yfactor*(vertex.y - uly)
@@ -388,6 +389,10 @@ class PLinkBase(LinkViewer):
         for V in self.Vertices:
             x0, y0 = min(x0, V.x), min(y0, V.y)
             x1, y1 = max(x1, V.x), max(y1, V.y)
+        for line in self.canvas.find_withtag('tangle_boundary'):
+            left, y, right, _ = self.canvas.coords(line)
+            x0, y0 = min(x0, left), min(y0, y)
+            x1, y1 = max(x1, right), max(y1, y)
         w, h = x1-x0, y1-y0
         factor = min( (W-60)/w, (H-60)/h )
         # Make sure we get an integer bbox after zooming
@@ -558,6 +563,12 @@ class LinkDisplay(PLinkBase):
             kwargs['title'] = 'PLink Viewer'
         PLinkBase.__init__(self, *args, **kwargs)
         self.style_var.set('smooth')
+
+    def draw_boundary(self, left, top, right, bottom):
+        """Draw the two horizontal sides of a tangle without adding components."""
+        for y in (top, bottom):
+            self.canvas.create_line(left, y, right, y, width=2,
+                                    tags=('transformable', 'tangle_boundary'))
 
     def _key_press(self, event):
         pass
