@@ -160,7 +160,7 @@ class PLinkBase(LinkViewer):
         self.menubar.add_cascade(label='File', menu=file_menu)
 
     def _add_info_menu(self):
-        info_menu = Tk_.Menu(self.menubar, tearoff=0)
+        self.info_menu = info_menu = Tk_.Menu(self.menubar, tearoff=0)
         info_menu.add_radiobutton(label='DT code', var=self.info_var,
                                   command=self.set_info, value=1)
         info_menu.add_radiobutton(label='Alphabetical DT', var=self.info_var,
@@ -315,6 +315,18 @@ class PLinkBase(LinkViewer):
         self.set_style()
         self.full_redraw()
 
+    def _set_link_info_state(self, state):
+        for label in ('DT code', 'Alphabetical DT', 'BB framing', 'DT labels'):
+            self.info_menu.entryconfigure(label, state=state)
+
+    def draw_boundary(self, left, top, right, bottom):
+        """Draw the two horizontal sides of a tangle without adding components."""
+        LinkManager.draw_boundary(self, left, top, right, bottom)
+        self._set_link_info_state('disabled')
+        for y in (top, bottom):
+            self.canvas.create_line(left, y, right, y, width=2,
+                                    tags=('transformable', 'tangle_boundary'))
+
     def set_info(self):
         self.clear_text()
         which_info = self.info_var.get()
@@ -343,6 +355,8 @@ class PLinkBase(LinkViewer):
         for vertex in self.Vertices:
             vertex.x += dx
             vertex.y += dy
+        if self.boundary is not None:
+            self.boundary = tuple(y + dy for y in self.boundary)
         self.canvas.move('transformable', dx, dy)
         for livearrow in (self.LiveArrow1, self.LiveArrow2):
             if livearrow:
@@ -356,6 +370,9 @@ class PLinkBase(LinkViewer):
             ulx, uly, lrx, lry = self.canvas.bbox('transformable')
         except TypeError:
             return
+        if self.boundary is not None:
+            self.boundary = tuple(uly + yfactor*(y - uly) for y in self.boundary)
+            self.canvas.scale('tangle_boundary', ulx, uly, xfactor, yfactor)
         for vertex in self.Vertices:
             vertex.x = ulx + xfactor*(vertex.x - ulx)
             vertex.y = uly + yfactor*(vertex.y - uly)
@@ -388,6 +405,10 @@ class PLinkBase(LinkViewer):
         for V in self.Vertices:
             x0, y0 = min(x0, V.x), min(y0, V.y)
             x1, y1 = max(x1, V.x), max(y1, V.y)
+        for line in self.canvas.find_withtag('tangle_boundary'):
+            left, y, right, _ = self.canvas.coords(line)
+            x0, y0 = min(x0, left), min(y0, y)
+            x1, y1 = max(x1, right), max(y1, y)
         w, h = x1-x0, y1-y0
         factor = min( (W-60)/w, (H-60)/h )
         # Make sure we get an integer bbox after zooming
@@ -764,6 +785,7 @@ class LinkEditor(PLinkBase):
         self.canvas.delete('all')
         self.palette.reset()
         self.initialize(self.canvas)
+        self._set_link_info_state('normal')
         self.show_DT_var.set(0)
         self.show_labels_var.set(0)
         self.info_var.set(0)
@@ -1059,6 +1081,8 @@ class LinkEditor(PLinkBase):
 
     def move_active(self, x, y):
         active = self.ActiveVertex
+        if self.boundary is not None and active.is_endpoint():
+            y = min(self.boundary, key=lambda height: abs(height - y))
         if self.lock_var.get():
             x0, y0 = active.point()
             active.x, active.y = float(x), float(y)
@@ -1188,7 +1212,7 @@ class LinkEditor(PLinkBase):
         if self.lock_var.get():
             self.detach_cursor()
             self.saved_crossing_data = None
-        else:
+        elif self.boundary is None or not self.ActiveVertex.is_endpoint():
             x, y = float(self.cursorx), float(self.cursory)
             self.ActiveVertex.x, self.ActiveVertex.y = x, y
         endpoint = None
